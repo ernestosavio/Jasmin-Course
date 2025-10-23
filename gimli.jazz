@@ -1,0 +1,293 @@
+/* En jasmin la semantica te dice que los argumentos se pasan por valor
+el problema esta en que en x86 las cosas se pasan por registro,
+si despues voy a pisar ese 'valor' (registro) que me viene por argumento
+voy a estar pisando el registro y eso es un error. */
+
+
+/* This function modifies its argument. This means that
+     x = rol(y, 3);
+     x += y;
+   won't work because y will have changed after the call and won't be valid for
+   the addition.
+   The second argument is a compile-time integer. */
+inline
+fn rol(reg u32 x, inline int bits) -> reg u32 {
+    reg u32 y;
+	  y = x <<r bits;
+    return y;
+}
+
+/* Each Jasmin instruction needs to correspond to an assembly instruction. You
+   need to break down complex expressions into several assignments. */
+fn sbox1(reg u32 x y z) -> reg u32 {
+  // Lo que podria hacer para evitarme estos errores de aca abajo
+  //es hacer x = x
+  // y = y
+  // z = z
+
+
+
+    reg u32 r;
+    reg u32 t;
+
+    r = z;
+    r <<= 1;
+
+    r = r ^ x;
+
+    /* Debo de hacer esto y no y = y & z porque se pisa 'y' y este registro
+    se utiliza en la funcion anterior y da error, por esto mismo hacer
+    x = x op y es una mala practica */
+    // r = y & z; esto es mala practica 
+
+    t = y;
+    t &= z;
+
+
+    t <<= 2;
+
+    r = r ^ t;
+
+    return r;
+}
+
+/* Try using the intrinsic XOR. The syntax is
+     ?{}, <dst> = #XOR_<size>(<op1>, <op2>);
+   Note that <dst>, <op1>, and <op2> have the same restrictions as in assembly:
+   <dst> will overwrite <op1>, and at most one of these three can be a memory
+   location.
+   The ?{} part is needed because XOR sets the flags. If you want to use one of
+   the flags, you can write
+     reg bool b;
+     ?{ ZF = b }, <dst> = #XOR_<size>(<op1>, <op2>);
+   and then for instance do
+     if (b) { ... }
+   which is JMPeq.
+   You can also name other conditions, such as unsigned less than or equal
+     ?{ "<=u" = b }, <dst> = #XOR_<size>(<op1>, <op2>);
+   which is JMPbe. */
+fn sbox2(reg u32 x y z) -> reg u32 {
+    reg u32 r;
+    r = x;
+    r = r | z;
+    r <<= 1;
+
+    ?{}, r = #XOR_32(r, x);
+    ?{}, r = #XOR_32(r, y);
+
+    return r;
+}
+
+fn sbox3(reg u32 x y z) -> reg u32 {
+
+  reg u32 r;
+
+  r = x;
+
+  r &= y; 
+  r <<= 3;
+  r = r ^ y;
+  r = r ^ z;
+
+
+  // return z ^ y ^ ((x & y) << 3);
+
+
+  return r;
+}
+
+// Use the rol function.
+// Try inlining some of the function calls to the sboxes.
+fn sbox(reg ptr u32[12] state, reg u64 column) -> reg ptr u32[12] {
+
+    //[#aligned state] = 0;
+
+    reg u32 x;
+    reg u32 y;
+    reg u32 z;
+    reg u32 a;
+
+    x = rol(state[column], 24);
+    y = rol(state[column + 4], 9);
+    z = state[column + 8];
+
+    a = sbox1(x, y, z);
+    state[8 + column] = a;
+
+    a = sbox2(x, y, z);
+    state[4 + column] = a;
+
+    a = sbox3(x, y, z);
+    state[column] = a;
+
+//  uint32_t x, y, z, a;
+//
+//  x = rotate(state[column], 24);
+//  y = rotate(state[4 + column], 9);
+//  z = state[8 + column];
+//
+//  a = sbox1(x, y, z);
+//  state[8 + column] = a;
+//
+//  a = sbox2(x, y, z);
+//  state[4 + column] = a;
+//
+//  a = sbox3(x, y, z);
+//  state[column] = a;
+//
+//  return state;
+
+
+    return state;
+}
+
+
+
+fn small_swap(reg ptr u32[12] state) -> reg ptr u32[12] {
+
+
+  reg u32 x;
+  reg u32 y;
+
+  x = state[0];
+
+  y = state[1];
+  state[0] = y;
+
+  state[1] = x;
+
+  x = state[2];
+
+  y = state[3];
+  state[2] = y;
+
+  state[3] = x;
+
+  return state;
+}
+
+fn big_swap(reg ptr u32[12] state) -> reg ptr u32[12] {
+  reg u32 x;
+  reg u32 y;
+
+  x = state[0];
+
+  y = state[2];
+  state[0] = y;
+
+  state[2] = x;
+
+  x = state[1];
+
+  y = state[3];
+  state[1] = y;
+
+  state[3] = x;
+
+  return state; // We must return the pointer since we modified the contents.
+}
+
+// Experiment using while loops and for loops.
+//fn gimli(reg ptr u32[12] state) -> reg ptr u32[12] {
+fn gimli(reg ptr u32[12] state) -> reg ptr u32[12] {
+
+  reg u32 a;
+  reg u32 b;
+  reg u32 c; 
+
+  reg u32 round;
+  reg u64 column;
+  round = 24;
+  column = 0;
+
+  while (round > 0) {
+    column = 0;
+    while (column < 4) {
+      state = sbox(state, column);
+      column = column + 1;
+    }
+    
+    a = round;
+    a &= 3;
+
+    if (a == 0) {
+      state = small_swap(state);
+    }
+
+    if (a == 2) {
+      state = big_swap(state);
+    }
+
+    if (a == 0) {
+      c = 0x9e377900;
+      c |= round;
+      b = state[0];
+      b ^= c;
+      state[0] = b;
+    }
+
+    round = round - 1;
+  }
+
+
+/*
+  uint32_t round, column;
+
+  for (round = 24; round > 0; --round) {
+    for (column = 0; column < 4; ++column) {
+      state = sbox(state, column);
+    }
+
+    if ((round & 3) == 0) { // small swap: pattern s...s...s... etc.
+      state = small_swap(state);
+    }
+    if ((round & 3) == 2) { // big swap: pattern ..S...S...S. etc.
+      state = big_swap(state);
+    }
+
+    if ((round & 3) == 0) { // add constant: pattern c...c...c... etc.
+      state[0] ^= (0x9e377900 | round);
+    }
+  }
+*/
+
+  return state; // We must return the pointer since we modified the contents.
+}
+
+fn j_bsearch(reg ptr u64[10] p, reg u64 x) -> reg u64 {
+  reg u64 low;
+  reg u64 high;
+  reg u64 mid;
+  reg u64 v;
+  reg u64 res;
+
+  low = 0;
+  high = 9;
+  res = -1;
+
+  while (low <= high) {
+      // Calculamos mid = low + (high - low)/2
+      mid = high;
+      mid -= low;
+      mid >>= 1;
+      mid += low;
+
+      v = p[mid];
+
+      if (v == x) {
+          res = mid;
+          high = 0;  // Forzamos salida del bucle
+          low = 1;   // Rompemos la condicion low <= high
+      } else {
+          if (v < x) {
+              low = mid;
+              low += 1;
+          } else {
+              high = mid;
+              high -= 1;
+          }
+      }
+  }
+
+  return res;
+}
